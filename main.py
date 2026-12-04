@@ -12,12 +12,17 @@ from database import executar_sql
 
 app = FastAPI(title="API Pet Shop — Desenvolvimento Web II")
 
+# Vue/Vite local addresses. Credentials are unnecessary for this API, so avoid
+# wildcard origins combined with credentialed CORS requests.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
 
 
@@ -77,6 +82,7 @@ def representar_tutor(tutor):
         "cpf_cnpj": tutor["cpf_cnpj"],
         "email": tutor["email"],
         "data_nascimento": formatar_data_nascimento(tutor["data_nascimento"]),
+        "data": formatar_data_nascimento(tutor["data_nascimento"]),
         "endereco": {
             "rua": tutor["rua"],
             "numero": tutor["numero"],
@@ -94,10 +100,12 @@ def representar_pet(pet):
         "nome": pet["nome"],
         "especie": pet["especie"],
         "tutor_id": pet["tutor_id"],
+        # Alias compatible with the original Vue + JSON Server frontend.
+        "tutorId": pet["tutor_id"],
     }
 
 
-@app.get("/tutores")
+@app.get("/tutores", operation_id="listartutores")
 def listar_tutores():
     sql = """
         SELECT id, nome, telefone, cpf_cnpj, email, data_nascimento,
@@ -106,14 +114,13 @@ def listar_tutores():
         ORDER BY id
     """
     tutores = executar_sql(sql)
-
     return {
         "dados": [representar_tutor(tutor) for tutor in tutores],
         "didatica": {"sql": sql.strip(), "parametros": []},
     }
 
 
-@app.get("/tutores/{tutor_id}")
+@app.get("/tutores/{tutor_id}", operation_id="consultartutor")
 def consultar_tutor(tutor_id: int = Path(gt=0)):
     sql = """
         SELECT id, nome, telefone, cpf_cnpj, email, data_nascimento,
@@ -123,10 +130,8 @@ def consultar_tutor(tutor_id: int = Path(gt=0)):
     """
     parametros = (tutor_id,)
     tutores = executar_sql(sql, parametros)
-
     if not tutores:
         raise HTTPException(status_code=404, detail="Tutor não encontrado")
-
     return {
         "dados": representar_tutor(tutores[0]),
         "didatica": {"sql": sql.strip(), "parametros": list(parametros)},
@@ -135,9 +140,8 @@ def consultar_tutor(tutor_id: int = Path(gt=0)):
 
 @app.post("/tutores", status_code=201)
 def criar_tutor(tutor: TutorIn):
-    end = tutor.endereco or EnderecoIn()
-    data_nasc = formatar_data_nascimento(tutor.data_nascimento or tutor.data)
-
+    endereco = tutor.endereco or EnderecoIn()
+    data_nascimento = formatar_data_nascimento(tutor.data_nascimento or tutor.data)
     sql = """
         INSERT INTO tutores (
             nome, telefone, cpf_cnpj, email, data_nascimento,
@@ -150,61 +154,56 @@ def criar_tutor(tutor: TutorIn):
         tutor.telefone,
         tutor.cpf_cnpj,
         tutor.email,
-        data_nasc,
-        end.rua,
-        end.numero,
-        end.bairro,
-        end.cidade,
-        end.estado,
-        end.cep,
+        data_nascimento,
+        endereco.rua,
+        endereco.numero,
+        endereco.bairro,
+        endereco.cidade,
+        endereco.estado,
+        endereco.cep,
     )
     resultado = executar_sql(sql, parametros, commit=True)
-    novo_id = resultado["lastrowid"]
-
+    novo_tutor = {
+        "id": resultado["lastrowid"],
+        "nome": tutor.nome,
+        "telefone": tutor.telefone,
+        "cpf_cnpj": tutor.cpf_cnpj,
+        "email": tutor.email,
+        "data_nascimento": data_nascimento,
+        "data": data_nascimento,
+        "endereco": endereco.model_dump(),
+    }
     return {
-        "dados": {
-            "id": novo_id,
-            "nome": tutor.nome,
-            "telefone": tutor.telefone,
-            "cpf_cnpj": tutor.cpf_cnpj,
-            "email": tutor.email,
-            "data_nascimento": data_nasc,
-            "endereco": end.model_dump(),
-        },
+        "dados": novo_tutor,
         "didatica": {"sql": sql.strip(), "parametros": list(parametros)},
     }
 
 
 @app.delete("/tutores/{tutor_id}")
 def excluir_tutor(tutor_id: int = Path(gt=0)):
-    sql = "DELETE FROM tutores WHERE id = %s"
-    parametros = (tutor_id,)
-    res = executar_sql(sql, parametros, commit=True)
-    if res["rowcount"] == 0:
+    resultado = executar_sql("DELETE FROM tutores WHERE id = %s", (tutor_id,), commit=True)
+    if resultado["rowcount"] == 0:
         raise HTTPException(status_code=404, detail="Tutor não encontrado")
     return {"dados": {"id": tutor_id, "removido": True}}
 
 
-@app.get("/pets")
+@app.get("/pets", operation_id="listarpets")
 def listar_pets():
     sql = "SELECT id, nome, especie, tutor_id FROM pets ORDER BY id"
     pets = executar_sql(sql)
-
     return {
         "dados": [representar_pet(pet) for pet in pets],
         "didatica": {"sql": sql, "parametros": []},
     }
 
 
-@app.get("/pets/{pet_id}")
+@app.get("/pets/{pet_id}", operation_id="consultarpet")
 def consultar_pet(pet_id: int = Path(gt=0)):
     sql = "SELECT id, nome, especie, tutor_id FROM pets WHERE id = %s"
     parametros = (pet_id,)
     pets = executar_sql(sql, parametros)
-
     if not pets:
         raise HTTPException(status_code=404, detail="Pet não encontrado")
-
     return {
         "dados": representar_pet(pets[0]),
         "didatica": {"sql": sql, "parametros": list(parametros)},
@@ -213,35 +212,31 @@ def consultar_pet(pet_id: int = Path(gt=0)):
 
 @app.post("/pets", status_code=201)
 def criar_pet(pet: PetIn):
-    id_tutor = pet.tutor_id if pet.tutor_id is not None else pet.tutorId
-    if not id_tutor:
+    tutor_id = pet.tutor_id if pet.tutor_id is not None else pet.tutorId
+    if not tutor_id:
         raise HTTPException(status_code=400, detail="tutor_id é obrigatório")
-
-    tutores = executar_sql("SELECT id FROM tutores WHERE id = %s", (id_tutor,))
+    tutores = executar_sql("SELECT id FROM tutores WHERE id = %s", (tutor_id,))
     if not tutores:
         raise HTTPException(status_code=404, detail="Tutor não encontrado")
-
     sql = "INSERT INTO pets (nome, especie, tutor_id) VALUES (%s, %s, %s)"
-    parametros = (pet.nome, pet.especie, id_tutor)
+    parametros = (pet.nome, pet.especie, tutor_id)
     resultado = executar_sql(sql, parametros, commit=True)
-    novo_id = resultado["lastrowid"]
-
+    novo_pet = {
+        "id": resultado["lastrowid"],
+        "nome": pet.nome,
+        "especie": pet.especie,
+        "tutor_id": tutor_id,
+        "tutorId": tutor_id,
+    }
     return {
-        "dados": {
-            "id": novo_id,
-            "nome": pet.nome,
-            "especie": pet.especie,
-            "tutor_id": id_tutor,
-        },
+        "dados": novo_pet,
         "didatica": {"sql": sql, "parametros": list(parametros)},
     }
 
 
 @app.delete("/pets/{pet_id}")
 def excluir_pet(pet_id: int = Path(gt=0)):
-    sql = "DELETE FROM pets WHERE id = %s"
-    parametros = (pet_id,)
-    res = executar_sql(sql, parametros, commit=True)
-    if res["rowcount"] == 0:
+    resultado = executar_sql("DELETE FROM pets WHERE id = %s", (pet_id,), commit=True)
+    if resultado["rowcount"] == 0:
         raise HTTPException(status_code=404, detail="Pet não encontrado")
     return {"dados": {"id": pet_id, "removido": True}}
